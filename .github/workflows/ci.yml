@@ -1,0 +1,112 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Server · typecheck, build, integration tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: bid
+          POSTGRES_PASSWORD: bid
+          POSTGRES_DB: bidstream_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U bid" --health-interval 2s --health-timeout 5s --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 30
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Integration tests (real Postgres + Redis, all 3 bid engines)
+        run: npm test
+        env:
+          TEST_DATABASE_URL: postgres://bid:bid@localhost:5432/bidstream_test
+          TEST_REDIS_URL: redis://localhost:6379/15
+      - name: End-to-end smoke test against the built server
+        env:
+          DATABASE_URL: postgres://bid:bid@localhost:5432/bidstream_test
+          REDIS_URL: redis://localhost:6379/14
+          LOT_GAP_SECS: '1'
+          LOG_LEVEL: warn
+        run: |
+          node dist/index.js &
+          for i in $(seq 1 30); do curl -sf localhost:8080/healthz && break; sleep 1; done
+          node scripts/smoke.mjs | tee smoke.log
+          grep -q "auction ended: true" smoke.log
+
+  web:
+    name: Web · typecheck & build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  docker:
+    name: Docker image builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t bidstream-server ./server
+      - run: docker compose config -q
+
+  deploy:
+    # CD: only after every check is green on main.
+    # Render is set to auto-deploy when checks pass; this job additionally triggers
+    # deploy hooks if they are configured as repository secrets.
+    name: Deploy (main only)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [server, web, docker]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Trigger Render deploy hook
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$HOOK" ]; then curl -fsS -X POST "$HOOK" > /dev/null && echo "Render deploy triggered"; else echo "RENDER_DEPLOY_HOOK_URL not set; Render auto-deploys after checks pass"; fi
+      - name: Trigger Vercel deploy hook
+        env:
+          HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$HOOK" ]; then curl -fsS -X POST "$HOOK" > /dev/null && echo "Vercel deploy triggered"; else echo "VERCEL_DEPLOY_HOOK_URL not set; Vercel Git integration deploys main"; fi
+      - name: Post-deploy health check
+        env:
+          API_URL: ${{ vars.API_URL }}
+        run: |
+          if [ -z "$API_URL" ]; then echo "vars.API_URL not set, skipping"; exit 0; fi
+          for i in $(seq 1 40); do curl -sf "$API_URL/healthz" && exit 0; sleep 15; done
+          echo "API did not become healthy"; exit 1
