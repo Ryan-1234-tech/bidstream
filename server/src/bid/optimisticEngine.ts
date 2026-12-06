@@ -53,10 +53,9 @@ export class OptimisticEngine implements BidEngine {
         amount,
       });
       if (bad) {
-        if (attempt > 1) {
-          const d = await duplicateResult(idempotencyKey, userId);
-          if (d) return d;
-        }
+        // A concurrent request with the same idempotency key may already have committed.
+        const d = await duplicateResult(idempotencyKey, userId);
+        if (d) return d;
         return { ok: false, ...bad, auctionId: seen.auctionId };
       }
 
