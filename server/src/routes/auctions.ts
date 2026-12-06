@@ -241,7 +241,7 @@ export async function auctionRoutes(app: FastifyInstance) {
   );
 
   // Liveness for load balancers; checks both stores.
-  app.get('/healthz', async () => {
+  app.get('/healthz', { logLevel: 'warn' }, async () => {
     await pool.query('SELECT 1');
     await redis.ping();
     return { ok: true };
