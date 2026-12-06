@@ -4,7 +4,7 @@ Users create an auction room, team owners join with a fixed purse, and players c
 Every bid is broadcast to everyone in the room within milliseconds, the countdown extends on every bid (anti-sniping),
 and the system **never sells a player twice and never lets a team overspend**.
 
-**Live demo:** https://bidstream-web.vercel.app · **API:** https://bidstream-api.onrender.com
+**Live demo:** https://bidstream-three.vercel.app · **API:** https://bidstream-api.onrender.com
 (free tier: the API sleeps when idle, so the first request can take ~50 s to wake it up)
 
 > Try it: create an account, create a room (sample players are pre-filled) and join with a team. Then open the room link in an

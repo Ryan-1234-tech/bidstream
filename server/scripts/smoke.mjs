@@ -53,16 +53,25 @@ await call(`/api/auctions/${id}/join`, { teamName: 'Bob XI' }, bob.token);
 const log = [];
 const wa = await connect(alice.token, id, 'alice', log);
 const wb = await connect(bob.token, id, 'bob', log);
+const waitFor = async (pred, ms = 30000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const hit = log.find(pred);
+    if (hit) return hit;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return undefined;
+};
 await call(`/api/auctions/${id}/start`, {}, alice.token);
-await new Promise((r) => setTimeout(r, 1500));
-
+await waitFor((m) => m.type === 'lot_opened');
 const snap = await call(`/api/auctions/${id}`, null, alice.token);
 const lot = snap.lots.find((l) => l.status === 'open');
+// Wait for the server-side "lot opens" gap (LOT_GAP_SECS), using server time.
+await new Promise((r) => setTimeout(r, Math.max(0, lot.opensAt - snap.serverTime) + 300));
 const t0 = Date.now();
 const key = randomUUID();
 wa.send(JSON.stringify({ type: 'bid', lotId: lot.id, amount: 20 * L, idempotencyKey: key }));
-await new Promise((r) => setTimeout(r, 300));
-const seenByBob = log.find((m) => m.who === 'bob' && m.type === 'bid' && m.bid.idempotencyKey === key);
+const seenByBob = await waitFor((m) => m.who === 'bob' && m.type === 'bid' && m.bid.idempotencyKey === key, 5000);
 console.log('bob saw alice bid via broadcast:', !!seenByBob, seenByBob ? `${seenByBob.ts - t0}ms after send (server publish)` : '');
 // Retry same key over REST => duplicate, not a second bid
 const dup = await call(`/api/lots/${lot.id}/bids`, { amount: 20 * L, idempotencyKey: key }, alice.token);
@@ -72,15 +81,13 @@ const low = await call(`/api/lots/${lot.id}/bids`, { amount: 21 * L, idempotency
 console.log('too low rejected:', low.reason, 'minNext', low.minNext / L, 'L');
 const ok = await call(`/api/lots/${lot.id}/bids`, { amount: 25 * L, idempotencyKey: randomUUID() }, bob.token);
 console.log('bob outbids:', ok.ok);
-await new Promise((r) => setTimeout(r, 800));
-console.log('alice got outbid notification:', log.some((m) => m.who === 'alice' && m.type === 'notify' && m.kind === 'outbid'));
+console.log('alice got outbid notification:', !!(await waitFor((m) => m.who === 'alice' && m.type === 'notify' && m.kind === 'outbid', 5000)));
 console.log('waiting for lot to close (server timer)...');
-await new Promise((r) => setTimeout(r, 4500));
-const closed = log.find((m) => m.type === 'lot_closed');
+const closed = await waitFor((m) => m.type === 'lot_closed');
 console.log('lot closed:', closed?.lot.status, 'to team', closed?.lot.leadingTeamId, 'purses', closed?.purses);
 console.log('next lot opened:', log.some((m) => m.type === 'lot_opened' && m.lot.id !== lot.id));
-await new Promise((r) => setTimeout(r, 7000));
-console.log('auction ended:', log.some((m) => m.type === 'auction_ended'));
+console.log('auction ended:', !!(await waitFor((m) => m.type === 'auction_ended', 40000)));
+await new Promise((r) => setTimeout(r, 1500)); // let consumers catch up
 const an = await call(`/api/auctions/${id}/analytics`, null, alice.token);
 console.log('analytics:', { totalBids: an.totalBids, sold: an.sold, unsold: an.unsold, top: an.topSpenders });
 const audit = await call(`/api/auctions/${id}/audit`, null, alice.token);
