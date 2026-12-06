@@ -44,5 +44,4 @@ databases:
   - name: bidstream-db
     plan: free
     region: singapore
-    databaseName: bidstream
-    user: bidstream
+    postgresMajorVersion: '16'
